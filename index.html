@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>zkgm Catch Game</title>
+  <style>
+    :root{
+      --bg:#001f3f;
+      --panel: rgba(255,255,255,0.06);
+      --accent: #ffd166;
+    }
+    html,body{
+      height:100%;
+      margin:0;
+      padding:0;
+      background: linear-gradient(180deg,var(--bg) 0%, #001733 100%);
+      font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, monospace;
+      -webkit-user-select:none;
+      user-select:none;
+      overflow:hidden;
+      color:#fff;
+    }
+    #game{
+      position:relative;
+      width:100vw;
+      height:100vh;
+      overflow:hidden;
+    }
+    #hud{
+      position:fixed;
+      left:16px;
+      top:12px;
+      display:flex;
+      gap:12px;
+      align-items:center;
+      z-index:999;
+    }
+    .panel{
+      background:var(--panel);
+      padding:8px 12px;
+      border-radius:10px;
+      font-weight:600;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+      backdrop-filter: blur(6px);
+    }
+    #score{ font-size:18px; }
+    #time, #missed {
+      font-size:13px; 
+      opacity:0.9; 
+      user-select:none;
+    }
+    #speedInfo {
+      font-size:13px;
+      opacity:0.9;
+    }
+    #catcher{
+      position:fixed;
+      bottom:20px;
+      left:50%;
+      transform:translateX(-50%);
+      font-size:56px;
+      z-index:800;
+      pointer-events:none;
+      text-shadow: 0 6px 18px rgba(0,0,0,0.6);
+      user-select:none;
+    }
+    /* Small screens tweak */
+    @media (max-width:600px){
+      #catcher{ font-size:44px; bottom:12px; }
+      #score{ font-size:16px; }
+      #time, #missed, #speedInfo { font-size:12px; }
+    }
+    /* subtle floor */
+    #ground {
+      position:fixed;
+      left:0; right:0;
+      bottom:0;
+      height:110px;
+      background: linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,0.25) 60%, rgba(0,0,0,0.6));
+      pointer-events:none;
+      z-index:700;
+    }
+    /* start overlay */
+    #overlay {
+      position:fixed;
+      inset:0;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      z-index:1000;
+      pointer-events:auto;
+    }
+    #startBox{
+      background: rgba(255,255,255,0.05);
+      border-radius:12px;
+      padding:18px 22px;
+      text-align:center;
+      max-width:420px;
+      color:#fff;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.6);
+      user-select:none;
+    }
+    #startBox h1{ margin:0 0 8px 0; font-size:20px; }
+    #startBox p{ margin:0 0 12px 0; font-size:13px; opacity:0.95; }
+    button {
+      background:var(--accent);
+      border:none;
+      color:#001b2e;
+      padding:8px 12px;
+      border-radius:8px;
+      font-weight:800;
+      cursor:pointer;
+      font-size:14px;
+      user-select:none;
+    }
+    button.secondary{
+      background:transparent;
+      color:#fff;
+      border:1px solid rgba(255,255,255,0.08);
+      padding:6px 10px;
+      font-weight:700;
+    }
+    /* Canvas full size */
+    #fallingCanvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 400;
+      user-select:none;
+    }
+  </style>
+</head>
+<body>
+  <div id="game" aria-hidden="false"></div>
+
+  <div id="hud" role="region" aria-live="polite" aria-atomic="true">
+    <div id="score" class="panel">Score: 0</div>
+    <div id="time" class="panel">Time: 180</div>
+    <div id="missed" class="panel">Missed: 0</div>
+    <div id="speedInfo" class="panel">Speed: 1.00x</div>
+  </div>
+
+  <div id="catcher" aria-hidden="true">🐳🦈</div>
+  <div id="ground"></div>
+
+  <canvas id="fallingCanvas" width="window.innerWidth" height="window.innerHeight" aria-hidden="true"></canvas>
+
+  <div id="overlay" role="dialog" aria-modal="true">
+    <div id="startBox">
+      <h1>zkgm Catch</h1>
+      <p>Catch the falling <strong>zkgm</strong> (1pt). Avoid <strong>fud</strong> (-10pt). Move with your mouse, touch or arrow keys. Game speeds up over time. Don't miss more than 10 items!</p>
+      <div style="display:flex;gap:10px;justify-content:center">
+        <button id="startBtn">Start Game</button>
+        <button id="muteBtn" class="secondary">Toggle Sound (off)</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  // DOM Elements
+  const scoreEl = document.getElementById('score');
+  const timeEl = document.getElementById('time');
+  const missedEl = document.getElementById('missed');
+  const speedEl = document.getElementById('speedInfo');
+  const catcher = document.getElementById('catcher');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const muteBtn = document.getElementById('muteBtn');
+  const fallingCanvas = document.getElementById('fallingCanvas');
+  const ctx = fallingCanvas.getContext('2d');
+
+  // Set canvas size to viewport size
+  function resizeCanvas(){
+    fallingCanvas.width = window.innerWidth;
+    fallingCanvas.height = window.innerHeight;
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  // Game state variables
+  let score = 0;
+  let timeLeft = 180; // 3 dakika
+  let missed = 0;
+  let speedMultiplier = 1;
+  let gameRunning = false;
+
+  // Falling items
+  let zkgms = [];
+  let fudList = [];
+
+  // Catcher position and size
+  const catcherWidth = catcher.offsetWidth;
+  const catcherHeight = catcher.offsetHeight;
+  let catcherX = window.innerWidth / 2 - catcherWidth/2;
+
+  // Constants
+  const maxMissed = 10;
+  const zkgmWidth = 50; // approx text width
+  const zkgmHeight = 24; // approx text height
+  const fudWidth = 38;
+  const fudHeight = 22;
+
+  // Sound flag
+  let soundOn = false;
+
+  // Play simple tone
+  function playTone(freq, time=0.06){
+    if(!soundOn || typeof AudioContext === 'undefined') return;
+    try{
+      if(!window._ac) window._ac = new (window.AudioContext || window.webkitAudioContext)();
+      const ac = window._ac;
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      o.type = 'sine'; o.frequency.value = freq;
+      g.gain.value = 0.06;
+      o.start();
+      setTimeout(()=>{ o.stop(); g.disconnect(); o.disconnect(); }, time*1000);
+    }catch(e){}
+  }
+
+  // Spawn functions
+  function spawnZKGM() {
+    zkgms.push({
+      x: Math.random() * (window.innerWidth - zkgmWidth),
+      y: -30,
+      speed: 2 + Math.random() * 1.5
+    });
+  }
+
+  function spawnFUD() {
+    fudList.push({
+      x: Math.random() * (window.innerWidth - fudWidth),
+      y: -30,
+      speed: 2.5 + Math.random() * 2
+    });
+  }
+
+  // Clear all items
+  function clearItems(){
+    zkgms = [];
+    fudList = [];
+  }
+
+  // Update positions and handle collisions
+  function updateItems(){
+    // Update zkgms
+    for(let i = zkgms.length -1; i>=0; i--){
+      const z = zkgms[i];
+      z.y += z.speed * speedMultiplier;
+
+      // Check catch collision
+      if(rectIntersect(z.x, z.y, zkgmWidth, zkgmHeight, catcherX, window.innerHeight - catcherHeight - 20, catcherWidth, catcherHeight)){
+        score += 1;
+        playTone(880);
+        zkgms.splice(i,1);
+        continue;
+      }
+      // Check if missed
+      if(z.y > window.innerHeight){
+        missed++;
+        zkgms.splice(i,1);
+      }
+    }
+
+    // Update fud
+    for(let i = fudList.length -1; i>=0; i--){
+      const f = fudList[i];
+      f.y += f.speed * speedMultiplier;
+
+      // Check catch collision
+      if(rectIntersect(f.x, f.y, fudWidth, fudHeight, catcherX, window.innerHeight - catcherHeight - 20, catcherWidth, catcherHeight)){
+        score -= 10;
+        if(score < 0) score = 0;
+        playTone(120);
+        fudList.splice(i,1);
+        continue;
+      }
+      // Remove if out of screen
+      if(f.y > window.innerHeight){
+        fudList.splice(i,1);
+      }
+    }
+  }
+
+  // Rectangle collision helper
+  function rectIntersect(x1,y1,w1,h1, x2,y2,w2,h2){
+    return !(x2 > x1 + w1 || x2 + w2 < x1 || y2 > y1 + h1 || y2 + h2 < y1);
+  }
+
+  // Draw all falling items on canvas
+  function drawItems(){
+    ctx.clearRect(0,0,fallingCanvas.width, fallingCanvas.height);
+
+    ctx.font = 'bold 20px Arial';
+    ctx.textBaseline = 'top';
+
+    // Draw zkgm in green
+    ctx.fillStyle = '#00ff00';
+    zkgms.forEach(z => {
+      ctx.fillText('zkgm', z.x, z.y);
+    });
+
+    // Draw fud in red
+    ctx.fillStyle = '#ff6b6b';
+    fudList.forEach(f => {
+      ctx.fillText('fud', f.x, f.y);
+    });
+  }
+
+  // Main game loop
+  let lastTimestamp = null;
+  function gameLoop(timestamp){
+    if(!gameRunning) return;
+
+    if(!lastTimestamp) lastTimestamp = timestamp;
+    const delta = timestamp - lastTimestamp;
+    lastTimestamp = timestamp;
+
+    // Update speed gradually
+    speedMultiplier += 0.0008 * (delta/16);
+
+    updateItems();
+    drawItems();
+
+    // Update HUD
+    scoreEl.textContent = 'Score: ' + score;
+    timeEl.textContent = 'Time: ' + timeLeft;
+    missedEl.textContent = 'Missed: ' + missed;
+    speedEl.textContent = 'Speed: ' + speedMultiplier.toFixed(2) + 'x';
+
+    // Check end game
+    if(timeLeft <= 0 || missed >= maxMissed){
+      endGame();
+      return;
+    }
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  // End game function
+  function endGame(){
+    gameRunning = false;
+    overlay.style.display = 'flex';
+    startBtn.style.display = 'inline-block';
+
+    // Determine role
+    let role = "";
+    if(score >= 50) role = "Goblin 🐲";
+    else if(score >= 35) role = "Maxi 🦈";
+    else if(score >= 25) role = "Believer 🐋";
+    else role = "No role 😢";
+
+    alert(`Game Over!\nScore: ${score}\nRole: ${role}`);
+  }
+
+  // Start game function
+  function startGame(){
+    score = 0;
+    timeLeft = 180; // 3 dakika
+    missed = 0;
+    speedMultiplier = 1;
+    catcherX = window.innerWidth / 2 - catcherWidth/2;
+    clearItems();
+
+    overlay.style.display = 'none';
+    startBtn.style.display = 'none';
+
+    gameRunning = true;
+    lastTimestamp = null;
+
+    // Timer countdown
+    if(window.timerInterval) clearInterval(window.timerInterval);
+    window.timerInterval = setInterval(()=>{
+      if(!gameRunning) {
+        clearInterval(window.timerInterval);
+        return;
+      }
+      timeLeft--;
+    },1000);
+
+    // Spawn intervals
+    if(window.spawnZKGMInterval) clearInterval(window.spawnZKGMInterval);
+    window.spawnZKGMInterval = setInterval(spawnZKGM, 1000);
+
+    if(window.spawnFUDInterval) clearInterval(window.spawnFUDInterval);
+    window.spawnFUDInterval = setInterval(spawnFUD, 1500);
+
+    // Start animation loop
+    requestAnimationFrame(gameLoop);
+
+    // Update catcher initial position
+    updateCatcherPosition();
+  }
+
+  // Update catcher DOM position
+  function updateCatcherPosition(){
+    catcher.style.left = catcherX + 'px';
+  }
+
+  // Input handlers: mouse, touch, keyboard
+  window.addEventListener('mousemove', e => {
+    if(!gameRunning) return;
+    let x = e.clientX - catcherWidth/2;
+    if(x < 0) x = 0;
+    if(x > window.innerWidth - catcherWidth) x = window.innerWidth - catcherWidth;
+    catcherX = x;
+    updateCatcherPosition();
+  });
+
+  window.addEventListener('touchmove', e => {
+    if(!gameRunning) return;
+    if(e.touches && e.touches[0]){
+      let x = e.touches[0].clientX - catcherWidth/2;
+      if(x < 0) x = 0;
+      if(x > window.innerWidth - catcherWidth) x = window.innerWidth - catcherWidth;
+      catcherX = x;
+      updateCatcherPosition();
+    }
+  }, {passive:true});
+
+  window.addEventListener('keydown', e => {
+    if(!gameRunning) return;
+    if(e.key === 'ArrowLeft'){
+      catcherX -= 20;
+      if(catcherX < 0) catcherX = 0;
+      updateCatcherPosition();
+    }
+    if(e.key === 'ArrowRight'){
+      catcherX += 20;
+      if(catcherX > window.innerWidth - catcherWidth) catcherX = window.innerWidth - catcherWidth;
+      updateCatcherPosition();
+    }
+    if(e.key === ' '){
+      if(gameRunning) endGame();
+      else startGame();
+    }
+    if(e.key.toLowerCase() === 'm'){
+      soundOn = !soundOn;
+      muteBtn.textContent = soundOn ? 'Toggle Sound (on)' : 'Toggle Sound (off)';
+    }
+  });
+
+  // Button events
+  startBtn.addEventListener('click', startGame);
+  muteBtn.addEventListener('click', () => {
+    soundOn = !soundOn;
+    muteBtn.textContent = soundOn ? 'Toggle Sound (on)' : 'Toggle Sound (off)';
+  });
+
+  // Clicking outside startBox to start game
+  overlay.addEventListener('click', e => {
+    if(e.target === overlay) startGame();
+  });
+
+  // Initialize catcher position on load
+  catcherX = window.innerWidth / 2 - catcherWidth/2;
+  updateCatcherPosition();
+
+  // Accessibility focus
+  startBtn.focus();
+
+</script>
+</body>
+</html>
